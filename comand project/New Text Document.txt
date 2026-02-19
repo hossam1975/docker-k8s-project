@@ -1,0 +1,20 @@
+kubectl create deployment my-deployment --image=nginx        or      kubectl create deploy my-deployment --image=nginx
+kubectl get all
+
+
+kubectl describe deployment my-deployment
+
+kubectl describe deployment my-deployment
+
+kubectl scale deployment my-deployment --replicas=5
+kubectl scale deployment my-deployment --replicas=3 
+
+kubectl expose deployment my-deployment --type=ClusterIP --port=80 --target-port=80 --name=depl
+
+minikube ssh
+curl 10.108.49.38
+
+kubectl port-forward service/depl 8080:80
+ in another session 
+curl localhost:8080
+minikube service depl

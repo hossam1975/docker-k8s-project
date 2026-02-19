@@ -1,0 +1,662 @@
+
+create a simple practice project that demonstrates the use of Docker and Kubernetes (using Minikube).
+The project will consist of a simple web application that we will containerize with Docker and then deploy to a Kubernetes cluster.Steps:
+    1. Create a simple web application (in Python using Flask for example).
+    2. Write a Dockerfile to containerize the application.
+    3. Build the Docker image and run it locally to test.
+    4. Set up Minikube to run a local Kubernetes cluster.
+    5. Create Kubernetes deployment and service YAML files.
+    6. Deploy the application to Minikube and test.
+ Here's a complete Multi-Tier Voting Application project that covers key concepts:
+ Project Structure
+voting-app/
+├── frontend/
+│   ├── Dockerfile
+│   └── src/
+│       └── app.js
+├── backend/
+│   ├── Dockerfile
+│   └── server.js
+├── redis/
+│   ├── Dockerfile
+│   └── redis.conf
+├── postgres/
+│   ├── init.sql
+│   └── Dockerfile
+├── k8s/
+│   ├── 00-namespace.yaml
+│   ├── 01-configmap.yaml
+│   ├── 02-secret.yaml
+│   ├── 03-frontend-deployment.yaml
+│   ├── 04-backend-deployment.yaml
+│   ├── 05-redis-deployment.yaml
+│   ├── 06-postgres-deployment.yaml
+│   ├── 07-services.yaml
+│   ├── 08-ingress.yaml
+│   └── 09-hpa.yaml
+├── deploy.sh
+ Step 1: Start Minikube
+# Install minikube (if not installed)
+# https://minikube.sigs.k8s.io/docs/start/
+
+# Start minikube with additional features
+minikube start --cpus=4 --memory=4096 --addons=ingress,dashboard,metrics-server
+
+# Enable minikube docker daemon
+eval $(minikube docker-env)
+
+# Check status
+minikube status
+kubectl get nodes
+Step 2: Application Files
+Frontend (frontend/src/app.js)
+javascript
+const express = require('express');
+const app = express();
+const axios = require('axios');
+
+const BACKEND_URL = process.env.BACKEND_URL || 'http://backend-service:4000';
+
+app.set('view engine', 'ejs');
+app.use(express.static('public'));
+
+app.get('/', async (req, res) => {
+    try {
+        const response = await axios.get(`${BACKEND_URL}/votes`);
+        res.render('index', { votes: response.data });
+    } catch (error) {
+        res.render('index', { votes: [], error: "Backend unavailable" });
+    }
+});
+
+app.post('/vote/:option', async (req, res) => {
+    try {
+        await axios.post(`${BACKEND_URL}/vote/${req.params.option}`);
+        res.redirect('/');
+    } catch (error) {
+        res.redirect('/');
+    }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+    console.log(`Frontend running on port ${PORT}`);
+});
+Backend (backend/server.js)
+javascript
+const express = require('express');
+const Redis = require('ioredis');
+const { Pool } = require('pg');
+
+const app = express();
+app.use(express.json());
+
+// Redis client
+const redis = new Redis({
+    host: process.env.REDIS_HOST || 'redis-service',
+    port: process.env.REDIS_PORT || 6379
+});
+
+// PostgreSQL client
+const pool = new Pool({
+    host: process.env.POSTGRES_HOST || 'postgres-service',
+    user: process.env.POSTGRES_USER || 'postgres',
+    password: process.env.POSTGRES_PASSWORD || 'password123',
+    database: process.env.POSTGRES_DB || 'voting',
+    port: 5432
+});
+
+// Initialize database
+async function initDB() {
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS votes (
+            id SERIAL PRIMARY KEY,
+            option VARCHAR(50) NOT NULL,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+}
+
+// Routes
+app.get('/votes', async (req, res) => {
+    try {
+        // Try cache first
+        const cached = await redis.get('votes');
+        if (cached) {
+            return res.json(JSON.parse(cached));
+        }
+        
+        const result = await pool.query(
+            'SELECT option, COUNT(*) as count FROM votes GROUP BY option'
+        );
+        
+        const votes = result.rows.reduce((acc, row) => {
+            acc[row.option] = parseInt(row.count);
+            return acc;
+        }, {});
+        
+        // Cache for 10 seconds
+        await redis.setex('votes', 10, JSON.stringify(votes));
+        
+        res.json(votes);
+    } catch (error) {
+        console.error('Error fetching votes:', error);
+        res.status(500).json({ error: 'Database error' });
+    }
+});
+
+app.post('/vote/:option', async (req, res) => {
+    try {
+        await pool.query('INSERT INTO votes(option) VALUES($1)', [req.params.option]);
+        // Invalidate cache
+        await redis.del('votes');
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Error inserting vote:', error);
+        res.status(500).json({ error: 'Database error' });
+    }
+});
+
+app.get('/health', (req, res) => {
+    res.json({ status: 'healthy', timestamp: new Date().toISOString() });
+});
+
+// Initialize and start
+initDB().then(() => {
+    const PORT = process.env.PORT || 4000;
+    app.listen(PORT, () => {
+        console.log(`Backend running on port ${PORT}`);
+    });
+});
+ Step 3: Dockerfiles
+Frontend Dockerfile
+dockerfile
+FROM node:12
+WORKDIR /usr/src/app
+COPY package*.json ./
+RUN npm install
+COPY . .
+EXPOSE 3000
+CMD ["npm", "start"]
+Backend Dockerfile
+dockerfile
+FROM node:12
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+EXPOSE 4000
+CMD ["node", "server.js"]
+Redis Dockerfile
+dockerfile
+FROM redis:7-alpine
+COPY redis.conf /usr/local/etc/redis/redis.conf
+CMD ["redis-server", "/usr/local/etc/redis/redis.conf"]
+
+
+redis.conf sample file :
+# redis.conf
+# Network
+bind 0.0.0.0
+port 6379
+protected-mode yes
+# Authentication
+requirepass your-secure-password
+# Memory management
+maxmemory 512mb
+maxmemory-policy allkeys-lru
+# Persistence - AOF
+appendonly yes
+appendfsync everysec
+auto-aof-rewrite-percentage 100
+auto-aof-rewrite-min-size 64mb
+# Persistence - RDB
+save 900 1
+save 300 10
+save 60 10000
+stop-writes-on-bgsave-error yes
+rdbcompression yes
+# Logging
+loglevel notice
+# Performance
+tcp-backlog 511
+timeout 0
+tcp-keepalive 300
+# Slow log
+slowlog-log-slower-than 10000
+slowlog-max-len 128
+# Client output buffer limits
+client-output-buffer-limit normal 0 0 0
+client-output-buffer-limit replica 256mb 64mb 60
+client-output-buffer-limit pubsub 32mb 8mb 60
+Postgres Dockerfile
+dockerfile
+FROM postgres:15-alpine
+COPY init.sql /docker-entrypoint-initdb.d/
+ENV POSTGRES_PASSWORD=password123
+ENV POSTGRES_DB=voting
+EXPOSE 5432
+ Step 4: Kubernetes Manifests
+Namespace (k8s/00-namespace.yaml)
+yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: voting-app
+ConfigMap (k8s/01-configmap.yaml)
+yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: voting-app
+data:
+  redis.host: "redis-service"
+  postgres.host: "postgres-service"
+  app.environment: "production"
+Secret (k8s/02-secret.yaml)
+yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: db-secret
+  namespace: voting-app
+type: Opaque
+data:
+  postgres-password: cGFzc3dvcmQxMjM=  # echo -n 'password123' | base64
+  redis-password: cmVkaXNwYXNz  # echo -n 'redispass' | base64
+Frontend Deployment (k8s/03-frontend-deployment.yaml)
+yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-deployment
+  namespace: voting-app
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+      - name: frontend
+        image: voting-frontend:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 3000
+        env:
+        - name: BACKEND_URL
+          value: "http://backend-service:4000"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "100m"
+          limits:
+            memory: "128Mi"
+            cpu: "200m"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 2
+          periodSeconds: 5
+Backend Deployment (k8s/04-backend-deployment.yaml)
+yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-deployment
+  namespace: voting-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+      - name: backend
+        image: voting-backend:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 4000
+        env:
+        - name: REDIS_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: app-config
+              key: redis.host
+        - name: POSTGRES_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: app-config
+              key: postgres.host
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-secret
+              key: postgres-password
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "200m"
+          limits:
+            memory: "256Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 4000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+Redis Deployment (k8s/05-redis-deployment.yaml)
+yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-deployment
+  namespace: voting-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+        volumeMounts:
+        - name: redis-storage
+          mountPath: /data
+      volumes:
+      - name: redis-storage
+        emptyDir: {}
+PostgreSQL Deployment (k8s/06-postgres-deployment.yaml)
+yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-deployment
+  namespace: voting-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-secret
+              key: postgres-password
+        - name: POSTGRES_DB
+          value: "voting"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: postgres-storage
+        emptyDir: {}
+Services (k8s/07-services.yaml)
+yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend-service
+  namespace: voting-app
+spec:
+  type: NodePort
+  selector:
+    app: frontend
+  ports:
+  - port: 80
+    targetPort: 3000
+    nodePort: 30080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-service
+  namespace: voting-app
+spec:
+  type: ClusterIP
+  selector:
+    app: backend
+  ports:
+  - port: 4000
+    targetPort: 4000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-service
+  namespace: voting-app
+spec:
+  type: ClusterIP
+  selector:
+    app: redis
+  ports:
+  - port: 6379
+    targetPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
+  namespace: voting-app
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
+Ingress (k8s/08-ingress.yaml)
+yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: voting-ingress
+  namespace: voting-app
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+spec:
+  rules:
+  - host: voting-app.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-service
+            port:
+              number: 80
+HPA (Horizontal Pod Autoscaler) (k8s/09-hpa.yaml)
+yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: frontend-hpa
+  namespace: voting-app
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: frontend-deployment
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+ Deployment Script (deploy.sh)
+#create deploy.sh file to automate process, or do it step by step manually
+#!/bin/sh
+
+# Build Docker images
+echo "Building Docker images..."
+docker build -t voting-frontend:latest ./frontend/
+docker build -t voting-backend:latest ./backend/
+docker build -t redis-custom:latest ./redis/
+docker build -t postgres-custom:latest ./postgres/
+
+echo "Deploying to Kubernetes..."
+
+# Create namespace
+kubectl apply -f ./k8s/00-namespace.yaml
+
+# Create ConfigMap and Secret
+kubectl apply -f ./k8s/01-configmap.yaml
+kubectl apply -f ./k8s/02-secret.yaml
+
+# Deploy databases
+kubectl apply -f ./k8s/05-redis-deployment.yaml
+kubectl apply -f ./k8s/06-postgres-deployment.yaml
+
+# Wait for databases to be ready
+echo "Waiting for databases to be ready..."
+kubectl wait --for=condition=available --timeout=60s deployment/redis-deployment -n voting-app
+kubectl wait --for=condition=available --timeout=60s deployment/postgres-deployment -n voting-app
+
+# Deploy backend
+kubectl apply -f ./k8s/04-backend-deployment.yaml
+
+# Wait for backend
+sleep 10
+
+# Deploy frontend and services
+kubectl apply -f ./k8s/03-frontend-deployment.yaml
+kubectl apply -f ./k8s/07-services.yaml
+
+# Deploy ingress and HPA
+kubectl apply -f ./k8s/08-ingress.yaml
+kubectl apply -f ./k8s/09-hpa.yaml
+
+echo "Deployment complete!"
+echo ""
+echo "To access the application:"
+echo "1. Add to /etc/hosts:"
+echo "   $(minikube ip) voting-app.local"
+echo ""
+echo "2. Access via:"
+echo "   Web: http://voting-app.local"
+echo "   NodePort: http://$(minikube ip):30080"
+echo ""
+echo "3. View dashboard:"
+echo "   minikube dashboard"
+echo ""
+echo "4. Check pods:"
+echo "   kubectl get pods -n voting-app"
+ help Commands
+# Check all resources
+kubectl get all -n voting-app
+
+# View pod logs
+kubectl logs -f deployment/frontend-deployment -n voting-app
+
+# Scale deployments
+kubectl scale deployment frontend-deployment --replicas=5 -n voting-app
+
+# Update image
+kubectl set image deployment/frontend-deployment frontend=voting-frontend:v2 -n voting-app
+
+# Debug pods
+kubectl describe pod <pod-name> -n voting-app
+kubectl exec -it <pod-name> -n voting-app -- /bin/sh
+
+# Check HPA
+kubectl get hpa -n voting-app
+
+# Generate load for testing
+kubectl run -it --rm load-generator --image=busybox -n voting-app -- /bin/sh
+# Inside container: while true; do wget -q -O- http://frontend-service; done
+
+# Clean up
+kubectl delete namespace voting-app
+ Monitoring
+
+# Enable metrics server
+minikube addons enable metrics-server
+
+# View resource usage
+kubectl top pods -n voting-app
+kubectl top nodes
+
+# Dashboard
+minikube dashboard
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
