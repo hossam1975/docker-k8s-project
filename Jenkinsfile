@@ -10,7 +10,7 @@ pipeline {
 
         stage('Checkout') {
             steps {
-                git 'https://github.com/hossam1975/docker-k8s-project.git'
+                git branch: 'main', url: 'https://github.com/hossam1975/docker-k8s-project.git'
             }
         }
 
